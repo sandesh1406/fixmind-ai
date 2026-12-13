@@ -1,0 +1,245 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="row g-3">
+  <div class="col-lg-5">
+    <div class="fm-card mb-3">
+      <h3>Report Machine Fault</h3>
+      <div class="sub">Combines machine telemetry, ML predictions, error catalog, BM25 manuals, and Gemini reasoning.</div>
+      <form id="ts-form" class="vstack gap-2">
+        <div class="row g-2">
+          <div class="col-md-7">
+            <label class="form-label small mb-1" for="ts-machine">Machine ID</label>
+            <select id="ts-machine" class="form-select form-select-sm" required>
+              {% for m in machines %}<option value="{{ m.id }}" data-ptype="{{ m.product_type }}">{{ m.id }} · {{ m.name }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="col-md-5">
+            <label class="form-label small mb-1" for="ts-ptype">Machine Type</label>
+            <select id="ts-ptype" class="form-select form-select-sm" required>
+              <option value="L">L (Light)</option><option value="M">M (Medium)</option><option value="H">H (Heavy)</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="form-label small mb-1" for="ts-err">Error Code</label>
+          <input id="ts-err" class="form-control form-control-sm" list="err-presets" placeholder="e.g. HDF, PWF, TWF, OSF, E-COOL-02" required maxlength="40">
+          <datalist id="err-presets">
+            {% for code, info in error_catalog.items() %}<option value="{{ code }}">{{ info.title }}</option>{% endfor %}
+          </datalist>
+        </div>
+        <div>
+          <label class="form-label small mb-1" for="ts-sym">Symptoms</label>
+          <textarea id="ts-sym" class="form-control form-control-sm" rows="2" placeholder="e.g. Spindle overheating, low coolant flow, loud whine" required maxlength="1500"></textarea>
+        </div>
+        <div>
+          <label class="form-label small mb-1" for="ts-obs">Observed Behaviour</label>
+          <textarea id="ts-obs" class="form-control form-control-sm" rows="2" placeholder="e.g. Process temp stays within 7 K of ambient and RPM drops under load" required maxlength="1500"></textarea>
+        </div>
+        <div>
+          <label class="form-label small mb-1" for="ts-notes">Additional Operator Notes (optional)</label>
+          <input id="ts-notes" class="form-control form-control-sm" placeholder="Recent tool change, shift observation, etc." maxlength="500">
+        </div>
+        <div class="small {{ 'text-success' if gemini else 'text-muted' }}">{{ 'Gemini AI reasoning enabled.' if gemini else 'Gemini API key not configured — deterministic rule + BM25 manual engine active.' }}</div>
+        <button class="btn btn-fm btn-sm" id="ts-submit" type="submit">Diagnose Fault</button>
+      </form>
+    </div>
+
+    <div class="fm-card">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h3 class="mb-0">Troubleshooting History</h3>
+      </div>
+      <div class="row g-2 mb-2">
+        <div class="col-5"><input id="h-q" class="form-control form-control-sm" placeholder="Search code / symptom…"></div>
+        <div class="col-4">
+          <select id="h-st" class="form-select form-select-sm">
+            <option value="">All statuses</option>
+            <option value="in_progress">In progress</option><option value="not_solved">Not solved</option>
+            <option value="solved">Solved</option><option value="escalated">Escalated</option><option value="closed">Closed</option>
+          </select>
+        </div>
+        <div class="col-3"><button class="btn btn-outline-dark btn-sm w-100" id="h-go" type="button">Filter</button></div>
+      </div>
+      <div id="case-list" class="vstack gap-2" style="max-height:420px;overflow-y:auto">
+        <div class="text-muted small">Loading cases…</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-7">
+    <div class="fm-card" id="case-detail">
+      <h3>Active Diagnosis &amp; Corrective Actions</h3>
+      <div class="text-muted small">Submit a fault report on the left or select a case from Troubleshooting History to view ranked root causes, safety-separated steps, Solved/Not Solved feedback, and escalation controls.</div>
+    </div>
+  </div>
+</div>
+
+<div class="modal fade" id="escModal" tabindex="-1" aria-labelledby="escModalLbl" aria-hidden="true">
+  <div class="modal-dialog"><div class="modal-content">
+    <div class="modal-header"><h2 class="modal-title h5" id="escModalLbl">Escalate to Maintenance Technician</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <form id="esc-form">
+      <div class="modal-body vstack gap-2">
+        <div><label class="form-label small mb-1" for="esc-prio">Priority</label>
+          <select id="esc-prio" class="form-select form-select-sm"><option value="medium">Medium</option><option value="high" selected>High</option><option value="critical">Critical</option><option value="low">Low</option></select></div>
+        <div><label class="form-label small mb-1" for="esc-tech">Assign Technician (optional)</label>
+          <select id="esc-tech" class="form-select form-select-sm"><option value="">Unassigned (Technician Queue)</option></select></div>
+        <div><label class="form-label small mb-1" for="esc-reason">Escalation Reason</label>
+          <textarea id="esc-reason" class="form-control form-control-sm" rows="3" required minlength="5" placeholder="Explain why operator steps did not resolve the fault and any immediate safety observations."></textarea></div>
+      </div>
+      <div class="modal-footer"><button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn btn-sm btn-danger">Submit Escalation</button></div>
+    </form>
+  </div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let activeCase = null;
+const mSel = document.getElementById('ts-machine'), ptSel = document.getElementById('ts-ptype');
+function syncPtype(){ const opt = mSel.selectedOptions[0]; if (opt && opt.dataset.ptype) ptSel.value = opt.dataset.ptype; }
+mSel.addEventListener('change', syncPtype); syncPtype();
+
+const STATUS_CLS = { open: 'warning', in_progress: 'warning', not_solved: 'high', escalated: 'critical', solved: 'normal', closed: 'normal' };
+
+async function loadTechs(){
+  try {
+    const r = await FM.api('/api/technicians');
+    document.getElementById('esc-tech').innerHTML = '<option value="">Unassigned (Technician Queue)</option>' +
+      r.technicians.map((t) => `<option value="${t.id}">${FM.esc(t.full_name)} (@${FM.esc(t.username)})</option>`).join('');
+  } catch (e) { /* ignore */ }
+}
+
+async function loadCases(){
+  const q = new URLSearchParams();
+  const s = document.getElementById('h-q').value.trim(), st = document.getElementById('h-st').value;
+  if (s) q.set('q', s); if (st) q.set('status', st);
+  const r = await FM.api('/api/troubleshoot/cases?' + q);
+  const el = document.getElementById('case-list');
+  el.innerHTML = r.cases.length ? r.cases.map((c) => `
+    <button class="btn btn-outline-dark btn-sm text-start" data-case="${c.id}" type="button">
+      <div class="d-flex justify-content-between"><b>${FM.esc(c.case_code)} · ${FM.esc(c.machine_id)}</b><span class="pill ${STATUS_CLS[c.status] || 'muted'}">${FM.esc(c.status)}</span></div>
+      <div class="small">${FM.esc(c.error_code)} — ${FM.esc((c.most_likely_fault || c.symptoms).slice(0, 75))}</div>
+      <div class="small text-muted">Attempts: ${c.current_attempt_no} · ${FM.esc(c.created_at)}</div>
+    </button>`).join('') : '<div class="text-muted small">No troubleshooting cases found.</div>';
+}
+
+function renderCase(c){
+  activeCase = c;
+  const latest = c.attempts[c.attempts.length - 1];
+  const closed = c.status === 'solved' || c.status === 'closed';
+  const esc = c.escalations && c.escalations[0];
+  const attemptsHtml = c.attempts.map((a) => {
+    const causes = (a.root_causes || []).map((rc) => `
+      <li class="${rc.excluded ? 'text-decoration-line-through text-muted' : ''}">
+        <span class="pill ${rc.likelihood === 'high' ? 'critical' : rc.likelihood === 'medium' ? 'warning' : 'muted'}">${FM.esc(rc.likelihood)}</span>
+        <b>${FM.esc(rc.cause)}</b> — <span class="small text-muted">${FM.esc(rc.rationale)}</span>
+      </li>`).join('');
+    const steps = (a.steps || []).map((st) => {
+      const isLatest = a.id === latest.id && !closed && a.outcome === 'pending';
+      const techOnly = st.safety_level === 'technician';
+      return `<div class="border rounded p-2 mb-2 ${techOnly ? 'bg-light' : ''}">
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+          ${isLatest ? `<input class="form-check-input m-0 step-chk" type="checkbox" value="${FM.esc(st.title)}" id="chk-${a.id}-${st.step_no}">` : ''}
+          <label class="fw-semibold mb-0" for="chk-${a.id}-${st.step_no}">Step ${st.step_no}: ${FM.esc(st.title)}</label>
+          <span class="pill ${techOnly ? 'critical' : 'normal'} ms-auto">${techOnly ? 'Technician Only (LOTO)' : 'Operator Safe Check'}</span>
+        </div>
+        <div class="small">${FM.esc(st.instruction)}</div>
+        <div class="small mt-1"><b>Check:</b> ${FM.esc(st.check)} · <b>Expected:</b> ${FM.esc(st.expected_observation)}</div>
+        <div class="small"><b>Verify:</b> ${FM.esc(st.verification)}</div>
+        <div class="small text-danger mt-1"><b>Safety:</b> ${FM.esc(st.safety_warning)}</div>
+      </div>`;
+    }).join('');
+    const ev = (a.evidence || []).length ? `<div class="mt-2"><b class="small">Manual Evidence (BM25)</b>${a.evidence.map((e, i) => `<div class="evi">[${i+1}] <b>${FM.esc(e.source)}</b> p.${e.page} (score ${e.score}): ${FM.esc(e.text.slice(0, 220))}…</div>`).join('')}</div>` : '';
+    const ml = a.ml_snapshot && a.ml_snapshot.prediction ? `<div class="small text-muted mt-1">ML Context (${FM.esc(a.ml_snapshot.prediction.model)}): failure prob ${FM.pct(a.ml_snapshot.prediction.failure_prob)} · modes: ${FM.esc((a.ml_snapshot.prediction.predicted_modes || []).join(', ') || 'none')}</div>` : '';
+    return `<div class="border-top pt-3 mt-3">
+      <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+        <b>Attempt #${a.attempt_no} (${a.diagnosis_type === 'alternative' ? 'Alternative Diagnosis' : 'Initial Diagnosis'})</b>
+        <span class="pill ${a.answered_by === 'gemini' ? 'normal' : 'warning'}">${a.answered_by === 'gemini' ? 'Gemini AI' : 'Rule + BM25 Engine'}</span>
+        <span class="pill ${STATUS_CLS[a.outcome] || 'muted'} ms-auto">${FM.esc(a.outcome)}</span>
+      </div>
+      <div class="mb-1"><b>Diagnosis:</b> ${FM.esc(a.most_likely_fault)}</div>
+      <div class="small text-muted mb-2">${FM.esc(a.confidence_note)}${ml}</div>
+      <b class="small">Ranked Root Causes</b><ul class="small ps-3 mb-2">${causes}</ul>
+      <b class="small d-block mb-1">Step-by-Step Corrective Actions</b>${steps}
+      ${ev}
+      ${a.operator_feedback ? `<div class="banner info mt-2 mb-0"><b>Operator feedback:</b> ${FM.esc(a.operator_feedback)}</div>` : ''}
+    </div>`;
+  }).join('');
+
+  const feedbackBox = (!closed && latest && latest.outcome === 'pending') ? `
+    <div class="border-top pt-3 mt-3">
+      <h4>Operator Verification &amp; Feedback (Attempt #${latest.attempt_no})</h4>
+      <div class="small text-muted mb-2">Tick the steps you attempted above, add your observation, then mark whether the issue is Solved or Not Solved. Marking Not Solved automatically generates an alternative diagnosis without repeating failed steps.</div>
+      <textarea id="fb-text" class="form-control form-control-sm mb-2" rows="2" placeholder="What happened after executing these steps?"></textarea>
+      <div class="d-flex flex-wrap gap-2">
+        <button class="btn btn-success btn-sm" id="btn-solved" type="button">Mark as Solved</button>
+        <button class="btn btn-warning btn-sm" id="btn-notsolved" type="button">Not Solved → Suggest Alternative</button>
+        ${!esc ? `<button class="btn btn-outline-danger btn-sm ms-auto" data-bs-toggle="modal" data-bs-target="#escModal" type="button">Escalate to Technician</button>` : ''}
+      </div>
+    </div>` : (!closed && !esc ? `<div class="mt-3"><button class="btn btn-outline-danger btn-sm" data-bs-toggle="modal" data-bs-target="#escModal" type="button">Escalate to Maintenance Technician</button></div>` : '');
+
+  const escBox = esc ? `<div class="banner err mt-3 mb-0"><b>Escalation Ticket ${FM.esc(esc.ticket_code)}</b> · Status: <b>${FM.esc(esc.status)}</b> · Priority: <b>${FM.esc(esc.priority)}</b>${esc.technician_name ? ` · Assigned: ${FM.esc(esc.technician_name)}` : ' · In queue'}<br>Reason: ${FM.esc(esc.reason)}${esc.resolution_outcome ? `<br><b>Technician resolution:</b> ${FM.esc(esc.resolution_outcome)}` : ''}</div>` : '';
+
+  document.getElementById('case-detail').innerHTML = `
+    <div class="d-flex flex-wrap align-items-center gap-2">
+      <h3 class="mb-0">${FM.esc(c.case_code)} · ${FM.esc(c.machine_id)} (${FM.esc(c.machine_name)})</h3>
+      <span class="pill ${STATUS_CLS[c.status] || 'muted'} ms-auto">${FM.esc(c.status)}</span>
+    </div>
+    <div class="small text-muted mt-1">Error code: <b>${FM.esc(c.error_code)}</b> · Type ${FM.esc(c.machine_type)} · Reported by ${FM.esc(c.reporter_name || c.reporter_username || 'Operator')} · ${FM.esc(c.created_at)}</div>
+    <div class="mt-2 small"><b>Symptoms:</b> ${FM.esc(c.symptoms)}<br><b>Observed behaviour:</b> ${FM.esc(c.observed_behaviour)}${c.operator_notes ? `<br><b>Notes:</b> ${FM.esc(c.operator_notes)}` : ''}</div>
+    ${c.final_resolution ? `<div class="banner info mt-2 mb-0"><b>Final Resolution:</b> ${FM.esc(c.final_resolution)}</div>` : ''}
+    ${escBox}
+    ${attemptsHtml}
+    ${feedbackBox}`;
+}
+
+async function openCase(id){ const r = await FM.api('/api/troubleshoot/cases/' + id); renderCase(r.case); }
+
+document.getElementById('ts-form').addEventListener('submit', FM.guard(async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('ts-submit'); btn.disabled = true; btn.textContent = 'Diagnosing…';
+  try {
+    const r = await FM.api('/api/troubleshoot/cases', { json: {
+      machine_id: mSel.value, machine_type: ptSel.value, error_code: document.getElementById('ts-err').value,
+      symptoms: document.getElementById('ts-sym').value, observed_behaviour: document.getElementById('ts-obs').value,
+      operator_notes: document.getElementById('ts-notes').value
+    }});
+    FM.toast('Diagnosis created: ' + r.case.case_code);
+    renderCase(r.case); loadCases();
+  } finally { btn.disabled = false; btn.textContent = 'Diagnose Fault'; }
+}));
+
+document.addEventListener('click', FM.guard(async (e) => {
+  const cb = e.target.closest('[data-case]');
+  if (cb) { await openCase(cb.dataset.case); return; }
+  if (e.target.id === 'btn-solved' || e.target.id === 'btn-notsolved') {
+    if (!activeCase) return;
+    const outcome = e.target.id === 'btn-solved' ? 'solved' : 'not_solved';
+    const tried = [...document.querySelectorAll('.step-chk:checked')].map((x) => x.value);
+    const fb = document.getElementById('fb-text').value;
+    e.target.disabled = true;
+    try {
+      const r = await FM.api(`/api/troubleshoot/cases/${activeCase.id}/feedback`, { json: { outcome, steps_tried: tried, feedback: fb } });
+      FM.toast(outcome === 'solved' ? 'Case marked as Solved' : 'Alternative diagnosis generated');
+      renderCase(r.case); loadCases();
+    } finally { e.target.disabled = false; }
+  }
+}));
+
+document.getElementById('esc-form').addEventListener('submit', FM.guard(async (e) => {
+  e.preventDefault();
+  if (!activeCase) return;
+  await FM.api(`/api/troubleshoot/cases/${activeCase.id}/escalate`, { json: {
+    priority: document.getElementById('esc-prio').value,
+    assigned_to: document.getElementById('esc-tech').value || null,
+    reason: document.getElementById('esc-reason').value
+  }});
+  bootstrap.Modal.getInstance(document.getElementById('escModal')).hide();
+  document.getElementById('esc-reason').value = '';
+  FM.toast('Escalated to maintenance technician');
+  await openCase(activeCase.id); loadCases();
+}));
+
+document.getElementById('h-go').addEventListener('click', () => FM.guard(loadCases)());
+loadTechs();
+FM.guard(loadCases)();
+</script>
+{% endblock %}

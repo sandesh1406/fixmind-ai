@@ -1,0 +1,131 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="row g-3 mb-3">
+  <div class="col-4"><div class="fm-card kpi"><div class="v" id="t-open" style="color:var(--stop)">–</div><div class="l">Open tickets</div></div></div>
+  <div class="col-4"><div class="fm-card kpi"><div class="v" id="t-prog" style="color:var(--high)">–</div><div class="l">In progress</div></div></div>
+  <div class="col-4"><div class="fm-card kpi"><div class="v" id="t-res" style="color:var(--go)">–</div><div class="l">Resolved</div></div></div>
+</div>
+
+<div class="row g-3">
+  <div class="col-lg-5">
+    <div class="fm-card">
+      <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+        <h3 class="mb-0 me-auto">Escalation Queue</h3>
+        <select id="q-st" class="form-select form-select-sm" style="width:auto">
+          <option value="">All statuses</option><option value="open">Open</option><option value="in_progress">In Progress</option><option value="resolved">Resolved</option>
+        </select>
+        <select id="q-pr" class="form-select form-select-sm" style="width:auto">
+          <option value="">All priorities</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
+        </select>
+      </div>
+      <div id="q-list" class="vstack gap-2" style="max-height:68vh;overflow-y:auto"><div class="text-muted small">Loading queue…</div></div>
+    </div>
+  </div>
+  <div class="col-lg-7">
+    <div class="fm-card" id="t-detail">
+      <h3>Technician Investigation Workspace</h3>
+      <div class="text-muted small">Select an escalation ticket from the queue to inspect the full diagnostic handoff (error code, ML prediction, attempted operator steps) and record repair progress.</div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let techs = [], currentEsc = null;
+const PRIO_CLS = { critical: 'critical', high: 'high', medium: 'warning', low: 'muted' };
+const ST_CLS = { open: 'critical', in_progress: 'warning', resolved: 'normal' };
+
+async function init(){
+  try { techs = (await FM.api('/api/technicians')).technicians; } catch (e) {}
+  await loadQueue();
+}
+
+async function loadQueue(){
+  const q = new URLSearchParams();
+  if (document.getElementById('q-st').value) q.set('status', document.getElementById('q-st').value);
+  if (document.getElementById('q-pr').value) q.set('priority', document.getElementById('q-pr').value);
+  const r = await FM.api('/api/escalations?' + q);
+  const es = r.escalations;
+  document.getElementById('t-open').textContent = es.filter((x) => x.status === 'open').length;
+  document.getElementById('t-prog').textContent = es.filter((x) => x.status === 'in_progress').length;
+  document.getElementById('t-res').textContent = es.filter((x) => x.status === 'resolved').length;
+  document.getElementById('q-list').innerHTML = es.length ? es.map((e) => `
+    <button class="btn btn-outline-dark btn-sm text-start" data-esc="${e.id}" type="button">
+      <div class="d-flex gap-2 align-items-center">
+        <b>${FM.esc(e.ticket_code)} · ${FM.esc(e.machine_id)}</b>
+        <span class="pill ${PRIO_CLS[e.priority] || 'muted'}">${FM.esc(e.priority)}</span>
+        <span class="pill ${ST_CLS[e.status] || 'muted'} ms-auto">${FM.esc(e.status)}</span>
+      </div>
+      <div class="small">${FM.esc(e.error_code)} — ${FM.esc(e.reason.slice(0, 80))}</div>
+      <div class="small text-muted">Case ${FM.esc(e.case_code)} · ${e.technician_name ? 'Assigned: ' + FM.esc(e.technician_name) : 'Unassigned'}</div>
+    </button>`).join('') : '<div class="text-muted small">No escalation tickets match the selected filters.</div>';
+}
+
+function renderEsc(e){
+  currentEsc = e;
+  const h = e.handoff_summary || {};
+  const ml = h.ml_prediction && h.ml_prediction.prediction;
+  const prev = (h.previous_attempts || []).map((a) => `
+    <li><b>Attempt #${a.attempt_no}</b> (${FM.esc(a.diagnosis_type)}): ${FM.esc(a.diagnosis)} · Outcome: <b>${FM.esc(a.outcome)}</b>
+      ${(a.steps_tried || []).length ? `<br><span class="text-muted">Steps tried: ${FM.esc(a.steps_tried.join(', '))}</span>` : ''}
+      ${a.operator_feedback ? `<br><span class="text-muted">Feedback: ${FM.esc(a.operator_feedback)}</span>` : ''}
+    </li>`).join('');
+  const assignOpts = '<option value="">Unassigned</option>' + techs.map((t) => `<option value="${t.id}" ${e.assigned_to === t.id ? 'selected' : ''}>${FM.esc(t.full_name)}</option>`).join('');
+
+  document.getElementById('t-detail').innerHTML = `
+    <div class="d-flex flex-wrap gap-2 align-items-center">
+      <h3 class="mb-0">${FM.esc(e.ticket_code)} · ${FM.esc(e.machine_id)} (${FM.esc(e.machine_name)})</h3>
+      <span class="pill ${PRIO_CLS[e.priority]}">${FM.esc(e.priority)}</span>
+      <span class="pill ${ST_CLS[e.status]} ms-auto">${FM.esc(e.status)}</span>
+    </div>
+    <div class="small text-muted mt-1">Case ${FM.esc(e.case_code)} · Error code: <b>${FM.esc(e.error_code)}</b> · Requested by ${FM.esc(e.requester_name || 'Operator')} · ${FM.esc(e.created_at)}</div>
+    <div class="banner err mt-2 mb-2"><b>Escalation Reason:</b> ${FM.esc(e.reason)}</div>
+    <div class="small mb-2"><b>Symptoms:</b> ${FM.esc(h.symptoms || e.symptoms || '')}<br><b>Observed behaviour:</b> ${FM.esc(h.observed_behaviour || '')}</div>
+    ${ml ? `<div class="action mb-2"><b>Attached ML Snapshot (${FM.esc(ml.model)}):</b> Failure probability ${FM.pct(ml.failure_prob)} · Modes: ${FM.esc((ml.predicted_modes || []).join(', ') || 'none')}</div>` : ''}
+    <b class="small">Previous Operator Troubleshooting Attempts</b>
+    <ul class="small ps-3 mb-3">${prev || '<li>None recorded</li>'}</ul>
+
+    <form id="tech-upd" class="border-top pt-3 vstack gap-2">
+      <div class="row g-2">
+        <div class="col-md-6"><label class="form-label small mb-1" for="tu-assign">Assigned Technician</label><select id="tu-assign" class="form-select form-select-sm">${assignOpts}</select></div>
+        <div class="col-md-6"><label class="form-label small mb-1" for="tu-status">Ticket Status</label>
+          <select id="tu-status" class="form-select form-select-sm" ${e.status === 'resolved' ? 'disabled' : ''}>
+            <option value="open" ${e.status === 'open' ? 'selected' : ''}>Open</option>
+            <option value="in_progress" ${e.status === 'in_progress' ? 'selected' : ''}>In Progress</option>
+            <option value="resolved" ${e.status === 'resolved' ? 'selected' : ''}>Resolved</option>
+          </select></div>
+      </div>
+      <div><label class="form-label small mb-1" for="tu-notes">Technician Investigation Notes</label><textarea id="tu-notes" class="form-control form-control-sm" rows="2">${FM.esc(e.technician_notes || '')}</textarea></div>
+      <div><label class="form-label small mb-1" for="tu-res">Repair Outcome / Final Resolution (required to mark Resolved)</label><textarea id="tu-res" class="form-control form-control-sm" rows="2">${FM.esc(e.resolution_outcome || '')}</textarea></div>
+      <div class="d-flex gap-2">
+        ${e.status !== 'resolved' ? `<button class="btn btn-fm btn-sm" type="submit">Save Update</button>` : '<span class="pill normal">Ticket Resolved</span>'}
+      </div>
+    </form>`;
+}
+
+document.addEventListener('click', FM.guard(async (ev) => {
+  const b = ev.target.closest('[data-esc]');
+  if (!b) return;
+  const r = await FM.api('/api/escalations/' + b.dataset.esc);
+  renderEsc(r.escalation);
+}));
+
+document.addEventListener('submit', FM.guard(async (ev) => {
+  if (ev.target.id !== 'tech-upd' || !currentEsc) return;
+  ev.preventDefault();
+  const payload = {
+    assigned_to: document.getElementById('tu-assign').value || null,
+    status: document.getElementById('tu-status').value,
+    technician_notes: document.getElementById('tu-notes').value,
+    resolution_outcome: document.getElementById('tu-res').value,
+  };
+  const r = await FM.api('/api/escalations/' + currentEsc.id, { method: 'PATCH', json: payload });
+  FM.toast('Escalation updated: ' + r.escalation.status);
+  renderEsc(r.escalation);
+  await loadQueue();
+}));
+
+['q-st', 'q-pr'].forEach((id) => document.getElementById(id).addEventListener('change', () => FM.guard(loadQueue)()));
+FM.guard(init)();
+</script>
+{% endblock %}

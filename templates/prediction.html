@@ -1,0 +1,70 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="fm-card mb-3 d-flex flex-wrap gap-3 align-items-end">
+  <div><label class="form-label small mb-1" for="model-sel">Active prediction model</label><select id="model-sel" class="form-select form-select-sm"></select></div>
+  <div class="small text-muted flex-grow-1">Every machine is predicted independently. <b>Critical</b> = the model predicts failure (probability ≥ 50%). <b>High risk</b> and <b>Warning</b> use data-derived probability thresholds: <span id="thr">–</span>.</div>
+</div>
+<div class="row g-3 mb-3" id="pcards">{% for m in machines %}<div class="col-md-6 col-xxl-4"><div class="fm-card h-100" id="pc-{{ m.id }}"></div></div>{% endfor %}</div>
+<div class="row g-3">
+  <div class="col-lg-5"><div class="fm-card h-100"><h3>Feature importance</h3><div class="sub" id="fi-sub">Active model, overall failure</div><div class="chart-box"><canvas id="fiChart"></canvas></div></div></div>
+  <div class="col-lg-7"><div class="fm-card h-100"><h3>What-if prediction</h3>
+    <div class="sub">Enter readings for one of the five machines and compare all four trained models. Input is user-entered, not simulated or real data.</div>
+    <form id="wf" class="row g-2" novalidate>
+      <div class="col-12 col-md-4"><label class="form-label small mb-1">Machine</label><select class="form-select form-select-sm" name="machine_id">{% for m in machines %}<option value="{{ m.id }}">{{ m.id }} · {{ m.name }}</option>{% endfor %}</select></div>
+      <div class="col-6 col-md-4"><label class="form-label small mb-1">Air temperature [K]</label><input class="form-control form-control-sm" name="air_temp_k" type="number" step="0.1" value="300" required></div>
+      <div class="col-6 col-md-4"><label class="form-label small mb-1">Process temperature [K]</label><input class="form-control form-control-sm" name="process_temp_k" type="number" step="0.1" value="310" required></div>
+      <div class="col-4"><label class="form-label small mb-1">Speed [rpm]</label><input class="form-control form-control-sm" name="rpm" type="number" step="1" value="1500" required></div>
+      <div class="col-4"><label class="form-label small mb-1">Torque [Nm]</label><input class="form-control form-control-sm" name="torque_nm" type="number" step="0.1" value="40" required></div>
+      <div class="col-4"><label class="form-label small mb-1">Tool wear [min]</label><input class="form-control form-control-sm" name="tool_wear_min" type="number" step="1" value="50" required></div>
+      <div class="col-12 d-flex flex-wrap gap-2 align-items-center"><button class="btn btn-fm btn-sm" type="submit">Predict with all models</button>
+        <span class="small text-muted">Presets:</span>
+        <button class="btn btn-outline-secondary btn-sm" type="button" data-pre="300,310,1500,40,50">Normal</button>
+        <button class="btn btn-outline-secondary btn-sm" type="button" data-pre="302,310,1300,45,50">Poor cooling</button>
+        <button class="btn btn-outline-secondary btn-sm" type="button" data-pre="300,310,1500,75,50">Overload</button>
+        <button class="btn btn-outline-secondary btn-sm" type="button" data-pre="300,310,1450,60,220">Overstrain</button></div>
+    </form>
+    <div id="wf-out" class="mt-3"></div></div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const MODE_NAMES = { TWF: 'Tool Wear Failure', HDF: 'Heat Dissipation Failure', PWF: 'Power Failure', OSF: 'Overstrain Failure', RNF: 'Random Failure' };
+let fi = null, modelsInfo = null;
+async function loadModels(){
+  modelsInfo = await FM.api('/api/models');
+  const sel = document.getElementById('model-sel');
+  sel.innerHTML = modelsInfo.names.map((n) => `<option ${n === modelsInfo.active ? 'selected' : ''}>${n}</option>`).join('');
+  drawFI();
+}
+function drawFI(){
+  const m = modelsInfo.metrics.models[modelsInfo.active].failure, imp = m.feature_importance, labels = Object.keys(imp).sort((a, b) => imp[b] - imp[a]);
+  document.getElementById('fi-sub').textContent = `${modelsInfo.active} · method: ${m.importance_method}`;
+  const t = modelsInfo.thresholds[modelsInfo.active]; document.getElementById('thr').textContent = `warning ≥ ${(t.warn*100).toFixed(0)}%, high risk ≥ ${(t.high*100).toFixed(0)}%`;
+  if (fi) fi.destroy();
+  fi = FM.chart(document.getElementById('fiChart'), { type: 'bar', data: { labels, datasets: [{ data: labels.map((k) => imp[k] * 100), backgroundColor: '#1f6f8b' }] }, options: { indexAxis: 'y', plugins: { legend: { display: false } }, scales: { x: { title: { display: true, text: 'Relative importance (%)' } } } } });
+}
+document.getElementById('model-sel').addEventListener('change', FM.guard(async (e) => { await FM.api('/api/models/active', { json: { name: e.target.value } }); FM.toast('Active model: ' + e.target.value); await loadModels(); FM.refresh(); }));
+loadModels().catch((e) => FM.toast(e.message, 'error'));
+FM.onState((s) => s.sim.machines.forEach((m) => {
+  const p = m.prediction, r = m.reading, el = document.getElementById('pc-' + m.id); if (!el) return;
+  el.innerHTML = `<div class="d-flex gap-3">${FM.tower(r ? m.level : 'off')}<div class="flex-grow-1">
+    <div class="d-flex justify-content-between"><div><div class="small text-muted">${FM.esc(m.id)} · simulated</div><h3 class="mb-1">${FM.esc(m.name)}</h3></div>${r ? FM.levelPill(m.level) : '<span class="pill muted">Idle</span>'}</div>
+    ${p ? `<div class="d-flex justify-content-between small"><span>Failure probability</span><b class="num">${FM.pct(p.failure_prob)}</b></div><div class="riskbar my-1"><b class="${m.level}" style="width:${Math.max(2, p.failure_prob*100)}%"></b></div>
+      <div class="small mb-2">${p.failure_predicted ? '<b>Failure predicted</b>' : 'No failure predicted'} · confidence <b>${FM.pct(p.confidence)}</b></div>
+      ${['TWF', 'HDF', 'PWF', 'OSF', 'RNF'].map((k) => [k, p.mode_probs[k]]).map(([k, v]) => `<div class="modebar" title="${MODE_NAMES[k]}"><b>${k}</b><div class="riskbar"><b class="${v >= .5 ? 'critical' : v >= .2 ? 'warning' : ''}" style="width:${Math.max(1, v*100)}%"></b></div><span class="num">${FM.pct(v)}</span></div>`).join('')}
+      <div class="small mt-2">${p.predicted_modes.length ? 'Predicted failure type: <b>' + p.predicted_modes.map((k) => MODE_NAMES[k]).join(', ') + '</b>' : 'No specific failure type above 50%'}</div>` : '<div class="text-muted small">Start the simulation to see predictions.</div>'}
+  </div></div>`;
+}));
+document.querySelectorAll('[data-pre]').forEach((b) => b.addEventListener('click', () => { const v = b.dataset.pre.split(','); ['air_temp_k', 'process_temp_k', 'rpm', 'torque_nm', 'tool_wear_min'].forEach((k, i) => (document.querySelector(`[name=${k}]`).value = v[i])); }));
+document.getElementById('wf').addEventListener('submit', FM.guard(async (e) => {
+  e.preventDefault();
+  const fd = Object.fromEntries(new FormData(e.target).entries());
+  const out = document.getElementById('wf-out'); out.innerHTML = '<div class="text-muted">Predicting…</div>';
+  let r; try { r = await FM.api('/api/predict/whatif', { json: fd }); } catch (err) { out.innerHTML = `<div class="banner err">${FM.esc(err.message)}</div>`; return; }
+  out.innerHTML = `<div class="mb-2">Risk level (${FM.esc(r.active_model)}): ${FM.levelPill(r.risk_level)} <span class="small text-muted">for ${FM.esc(r.machine.name)} (product type ${r.machine.product_type})</span></div>
+   <div class="table-wrap"><table class="table table-sm tbl"><thead><tr><th>Model</th><th>Failure?</th><th>Probability</th><th>Confidence</th><th>Types ≥ 50%</th></tr></thead><tbody>
+   ${Object.entries(r.results).map(([n, x]) => `<tr><td>${FM.esc(n)}${n === r.active_model ? ' <span class="pill muted">live</span>' : ''}</td><td>${x.failure_predicted ? '<b>Yes</b>' : 'No'}</td><td class="num">${FM.pct(x.failure_prob)}</td><td class="num">${FM.pct(x.confidence)}</td><td>${FM.esc(x.predicted_modes.join(', ') || '–')}</td></tr>`).join('')}</tbody></table></div>
+   <div class="small text-muted">${FM.esc(r.note)}</div>`;
+}));
+</script>
+{% endblock %}

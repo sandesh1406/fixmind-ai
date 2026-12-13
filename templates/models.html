@@ -1,0 +1,46 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="fm-card mb-3"><h3>Four models trained on the AI4I 2020 dataset</h3>
+  <div class="sub" id="m-sub">Loading…</div>
+  <div class="table-wrap"><table class="table table-sm tbl align-middle"><thead><tr><th>Model</th><th>Accuracy</th><th>Precision</th><th>Recall</th><th>F1</th><th>ROC-AUC</th><th>Warn / High thr.</th><th></th></tr></thead><tbody id="m-body"></tbody></table></div>
+  <div class="small text-muted">Target: overall machine failure (hold-out test set, class-weight balanced training). Precision, recall and F1 refer to the failure class, because failures are only about 3.4% of the data and accuracy alone is misleading.</div></div>
+<div class="row g-3 mb-3">
+  <div class="col-lg-6"><div class="fm-card h-100"><h3>Metric comparison</h3><div class="chart-box"><canvas id="cmp"></canvas></div></div></div>
+  <div class="col-lg-6"><div class="fm-card h-100"><h3>ROC curves</h3><div class="chart-box"><canvas id="roc"></canvas></div></div></div>
+</div>
+<div class="row g-3">
+  <div class="col-lg-4"><div class="fm-card h-100"><h3>Confusion matrix</h3><select id="sel" class="form-select form-select-sm mb-2"></select><div id="cm"></div></div></div>
+  <div class="col-lg-4"><div class="fm-card h-100"><h3>Feature importance</h3><div class="sub" id="fi-sub"></div><div class="chart-box"><canvas id="fi"></canvas></div></div></div>
+  <div class="col-lg-4"><div class="fm-card h-100"><h3>F1 per failure type</h3><div class="table-wrap"><table class="table table-sm tbl"><thead><tr><th>Model</th><th>TWF</th><th>HDF</th><th>PWF</th><th>OSF</th><th>RNF</th></tr></thead><tbody id="modes"></tbody></table></div>
+    <div class="small text-muted">RNF (random failure) is random by construction in the dataset (about 0.1% of rows), so no model can predict it reliably. TWF (tool wear) is also a probabilistic event in this dataset (it happens at a random point between 200 and 240 minutes of wear), so TWF is mostly raised as a warning or high-risk alert, and rarely as a confident failure. Low scores for both are expected, not a bug.</div></div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let D, fiChart;
+const C = ['#1f6f8b', '#6a4c93', '#00897b', '#8d6e63'];
+FM.guard(async () => {
+  D = await FM.api('/api/models'); const M = D.metrics.models, names = D.names;
+  document.getElementById('m-sub').textContent = `Trained ${D.metrics.trained_at} · ${D.metrics.train_rows} training rows, ${D.metrics.test_rows} test rows · best by failure F1: ${D.metrics.best_model}`;
+  document.getElementById('m-body').innerHTML = names.map((n) => { const f = M[n].failure, t = D.thresholds[n];
+    return `<tr><td><b>${n}</b> ${n === D.metrics.best_model ? '<span class="pill normal">best F1</span>' : ''} ${n === D.active ? '<span class="pill muted">live</span>' : ''}</td><td class="num">${f.accuracy}</td><td class="num">${f.precision}</td><td class="num">${f.recall}</td><td class="num"><b>${f.f1}</b></td><td class="num">${f.roc_auc}</td><td class="num">${(t.warn*100).toFixed(0)}% / ${(t.high*100).toFixed(0)}%</td>
+    <td><button class="btn btn-sm btn-outline-dark" data-use="${n}" ${n === D.active ? 'disabled' : ''}>Use as live model</button></td></tr>`; }).join('');
+  FM.chart(document.getElementById('cmp'), { type: 'bar', data: { labels: ['Accuracy', 'Precision', 'Recall', 'F1', 'ROC-AUC'], datasets: names.map((n, i) => ({ label: n, backgroundColor: C[i], data: ['accuracy', 'precision', 'recall', 'f1', 'roc_auc'].map((k) => M[n].failure[k]) })) }, options: { scales: { y: { min: 0, max: 1 } }, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } } } } });
+  FM.chart(document.getElementById('roc'), { type: 'line', data: { datasets: names.map((n, i) => ({ label: `${n} (AUC ${M[n].failure.roc_auc})`, borderColor: C[i], borderWidth: 2, pointRadius: 0, data: M[n].failure.roc.fpr.map((x, j) => ({ x, y: M[n].failure.roc.tpr[j] })) })).concat([{ label: 'Chance', borderColor: '#999', borderDash: [4, 4], pointRadius: 0, data: [{ x: 0, y: 0 }, { x: 1, y: 1 }] }]) }, options: { parsing: false, scales: { x: { type: 'linear', min: 0, max: 1, title: { display: true, text: 'False positive rate' } }, y: { min: 0, max: 1, title: { display: true, text: 'True positive rate' } } }, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } } } } });
+  const sel = document.getElementById('sel'); sel.innerHTML = names.map((n) => `<option ${n === D.active ? 'selected' : ''}>${n}</option>`).join('');
+  sel.addEventListener('change', detail); detail();
+  document.getElementById('modes').innerHTML = names.map((n) => `<tr><td>${n}</td>${['TWF', 'HDF', 'PWF', 'OSF', 'RNF'].map((k) => `<td class="num">${M[n].modes[k].f1}</td>`).join('')}</tr>`).join('');
+})();
+function detail(){
+  const n = document.getElementById('sel').value, f = D.metrics.models[n].failure, c = f.confusion;
+  document.getElementById('cm').innerHTML = `<div class="table-wrap"><table class="table table-bordered text-center tbl mb-1" style="min-width:300px"><thead><tr><th></th><th>Pred. normal</th><th>Pred. failure</th></tr></thead><tbody>
+    <tr><th>Actually normal</th><td class="num" style="font-size:1.25rem">${c.tn}</td><td class="num" style="font-size:1.25rem;background:var(--caution-bg)">${c.fp}<div class="small">false alarms</div></td></tr>
+    <tr><th>Actually failed</th><td class="num" style="font-size:1.25rem;background:var(--stop-bg)">${c.fn}<div class="small">missed</div></td><td class="num" style="font-size:1.25rem;background:var(--go-bg)">${c.tp}</td></tr></tbody></table></div><div class="small text-muted">Test set: ${c.tn + c.fp + c.fn + c.tp} rows, ${c.fn + c.tp} real failures.</div>`;
+  const imp = f.feature_importance, labels = Object.keys(imp).sort((a, b) => imp[b] - imp[a]);
+  document.getElementById('fi-sub').textContent = n + ' · ' + f.importance_method;
+  if (fiChart) fiChart.destroy();
+  fiChart = FM.chart(document.getElementById('fi'), { type: 'bar', data: { labels, datasets: [{ data: labels.map((k) => imp[k] * 100), backgroundColor: '#1f6f8b' }] }, options: { indexAxis: 'y', plugins: { legend: { display: false } } } });
+}
+document.addEventListener('click', FM.guard(async (e) => { const b = e.target.closest('[data-use]'); if (!b) return; await FM.api('/api/models/active', { json: { name: b.dataset.use } }); FM.toast('Live model: ' + b.dataset.use); setTimeout(() => location.reload(), 500); }));
+</script>
+{% endblock %}

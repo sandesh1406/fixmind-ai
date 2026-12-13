@@ -1,0 +1,24 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="row g-3">
+  <div class="col-lg-5"><div class="fm-card"><h3>Generate a report</h3>
+    <p class="small text-muted">Reports are generated from the data stored in MySQL and are saved with a record in the reports table. All data in them is simulated, unless it came from a CSV you uploaded.</p>
+    <div class="d-grid gap-2">
+      <button class="btn btn-fm" data-gen='{"type":"pdf"}'>System health report (PDF)</button>
+      <button class="btn btn-outline-dark" data-gen='{"type":"csv","scope":"alerts"}'>Alert history (CSV)</button>
+      <button class="btn btn-outline-dark" data-gen='{"type":"csv","scope":"predictions"}'>Predictions history (CSV)</button>
+      <button class="btn btn-outline-dark" data-gen='{"type":"csv","scope":"readings"}'>Sensor readings (CSV)</button></div>
+    <div id="gmsg" class="small mt-2"></div></div></div>
+  <div class="col-lg-7"><div class="fm-card"><h3>Generated reports</h3><div class="table-wrap"><table class="table table-sm tbl"><thead><tr><th>Created</th><th>Title</th><th>Type</th><th></th></tr></thead><tbody id="rl"><tr><td colspan="4" class="text-muted">Loading…</td></tr></tbody></table></div></div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+async function list(){ const r = await FM.api('/api/reports'); document.getElementById('rl').innerHTML = r.reports.length ? r.reports.map((x) => `<tr><td>${x.created_at}</td><td>${FM.esc(x.title)}</td><td>${x.report_type.toUpperCase()}</td><td><a class="btn btn-sm btn-outline-dark" href="/api/reports/${x.id}/download">Download</a></td></tr>`).join('') : '<tr><td colspan="4" class="text-muted">No reports generated yet.</td></tr>'; }
+document.querySelectorAll('[data-gen]').forEach((b) => b.addEventListener('click', async () => {
+  const m = document.getElementById('gmsg'); m.textContent = 'Generating…'; b.disabled = true;
+  try { const r = await FM.api('/api/reports/generate', { json: JSON.parse(b.dataset.gen) }); m.innerHTML = `<span class="text-success">Created ${FM.esc(r.file_name)}.</span> <a href="/api/reports/${r.id}/download">Download</a>`; list(); }
+  catch (e) { m.innerHTML = `<span class="text-danger">${FM.esc(e.message)}</span>`; } b.disabled = false; }));
+list().catch((e) => FM.toast(e.message, 'error'));
+</script>
+{% endblock %}

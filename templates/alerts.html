@@ -1,0 +1,38 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="fm-card mb-3"><div class="row g-2 align-items-end">
+  <div class="col-6 col-md-3"><label class="form-label small mb-1">Machine</label><select id="f-m" class="form-select form-select-sm"><option value="">All machines</option>{% for m in machines %}<option value="{{ m.id }}">{{ m.id }} · {{ m.name }}</option>{% endfor %}</select></div>
+  <div class="col-6 col-md-2"><label class="form-label small mb-1">Severity</label><select id="f-v" class="form-select form-select-sm"><option value="">All</option><option value="warning">Warning</option><option value="high">High risk</option><option value="critical">Critical</option></select></div>
+  <div class="col-6 col-md-2"><label class="form-label small mb-1">Status</label><select id="f-s" class="form-select form-select-sm"><option value="">All</option><option value="active">Active</option><option value="acknowledged">Acknowledged</option><option value="resolved">Resolved</option><option value="superseded">Superseded</option></select></div>
+  <div class="col-6 col-md-2"><label class="form-label small mb-1">Fault</label><select id="f-c" class="form-select form-select-sm"><option value="">All</option><option>TWF</option><option>HDF</option><option>PWF</option><option>OSF</option><option>RNF</option><option>SENSOR</option></select></div>
+  <div class="col-12 col-md-3 text-md-end"><button class="btn btn-sm btn-outline-dark" id="exp">Export alerts CSV</button></div></div>
+  <div class="small text-muted mt-2" id="info"></div></div>
+<div id="list" class="fm-card p-0 overflow-hidden"></div>
+<div class="text-center mt-3"><button class="btn btn-outline-dark btn-sm" id="more" hidden>Load more</button></div>
+{% endblock %}
+{% block scripts %}
+<script>
+let off = 0, items = []; const L = 20;
+async function load(reset){
+  if (reset) { off = 0; items = []; }
+  const q = new URLSearchParams({ limit: L, offset: off }); [['f-m', 'machine_id'], ['f-v', 'severity'], ['f-s', 'status'], ['f-c', 'fault_code']].forEach(([i, k]) => { const v = document.getElementById(i).value; if (v) q.set(k, v); });
+  const r = await FM.api('/api/alerts?' + q); items = items.concat(r.alerts);
+  document.getElementById('list').innerHTML = items.length ? items.map((a) => FM.alertCard(a)).join('') : '<div class="annun-empty">No alerts match these filters. Alerts are created automatically while the simulation runs.</div>';
+  document.getElementById('info').textContent = `${items.length} of ${r.total} alerts shown. Warnings are abnormal trends; critical alerts are ML-predicted failures. Voice messages are stored with each alert.`;
+  document.getElementById('more').hidden = items.length >= r.total;
+}
+async function refreshOpen(){ // keep already-loaded cards up to date without losing scroll position
+  const n = items.length; if (!n) return load(true);
+  const q = new URLSearchParams({ limit: Math.min(Math.max(n, L), 500), offset: 0 }); [['f-m', 'machine_id'], ['f-v', 'severity'], ['f-s', 'status'], ['f-c', 'fault_code']].forEach(([i, k]) => { const v = document.getElementById(i).value; if (v) q.set(k, v); });
+  const r = await FM.api('/api/alerts?' + q); items = r.alerts; off = items.length;
+  document.getElementById('list').innerHTML = items.length ? items.map((a) => FM.alertCard(a)).join('') : '<div class="annun-empty">No alerts match these filters.</div>';
+  document.getElementById('info').textContent = `${items.length} of ${r.total} alerts shown. Warnings are abnormal trends; critical alerts are ML-predicted failures. Voice messages are stored with each alert.`;
+  document.getElementById('more').hidden = items.length >= r.total;
+}
+['f-m', 'f-v', 'f-s', 'f-c'].forEach((i) => document.getElementById(i).addEventListener('change', () => FM.guard(() => load(true))()));
+document.getElementById('more').addEventListener('click', () => { off = items.length; FM.guard(() => load(false))(); });
+document.addEventListener('fm:alert-changed', () => FM.guard(refreshOpen)());
+document.getElementById('exp').addEventListener('click', FM.guard(async () => { const r = await FM.api('/api/reports/generate', { json: { type: 'csv', scope: 'alerts' } }); location.href = `/api/reports/${r.id}/download`; }));
+FM.guard(() => load(true))(); setInterval(() => { if (FM.state && FM.state.sim.running) FM.guard(refreshOpen)(); }, 4000);
+</script>
+{% endblock %}

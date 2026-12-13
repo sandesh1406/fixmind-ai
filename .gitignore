@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+__pycache__/
+*.pyc
+uploads/
+reports/*.pdf
+reports/*.csv
+models/*.joblib
+!models/fixmind_models.joblib

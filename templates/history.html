@@ -1,0 +1,30 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="fm-card">
+  <div class="row g-2 mb-3">
+    <div class="col-6 col-md-3"><select id="f-m" class="form-select form-select-sm"><option value="">All machines</option>{% for m in machines %}<option value="{{ m.id }}">{{ m.id }} · {{ m.name }}</option>{% endfor %}</select></div>
+    <div class="col-6 col-md-2"><select id="f-r" class="form-select form-select-sm"><option value="">All risk levels</option><option>normal</option><option>warning</option><option>high</option><option>critical</option></select></div>
+    <div class="col-6 col-md-2"><select id="f-s" class="form-select form-select-sm"><option value="">All sources</option><option value="simulation">Simulation</option><option value="csv_upload">CSV upload</option><option value="manual_whatif">What-if</option></select></div>
+    <div class="col-6 col-md-2"><select id="f-mod" class="form-select form-select-sm"><option value="">All models</option><option>Random Forest</option><option>Decision Tree</option><option>SVM</option><option>Logistic Regression</option></select></div>
+    <div class="col-12 col-md-3 text-md-end"><button class="btn btn-sm btn-outline-dark" id="exp">Export CSV report</button></div></div>
+  <div class="table-wrap"><table class="table table-sm tbl table-hover"><thead><tr><th>Time</th><th>Machine</th><th>Source</th><th>Air K</th><th>Proc K</th><th>rpm</th><th>Torque</th><th>Wear</th><th>Model</th><th>Fail prob.</th><th>Conf.</th><th>Types</th><th>Risk</th></tr></thead><tbody id="rows"></tbody></table></div>
+  <div class="d-flex justify-content-between align-items-center"><span class="small text-muted" id="info"></span><div class="btn-group btn-group-sm"><button class="btn btn-outline-dark" id="prev">Previous</button><button class="btn btn-outline-dark" id="next">Next</button></div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let off = 0; const L = 25; const SRC = { simulation: 'Simulation', csv_upload: 'CSV upload', manual_whatif: 'What-if' };
+async function load(){
+  const q = new URLSearchParams({ limit: L, offset: off }); [['f-m', 'machine_id'], ['f-r', 'risk'], ['f-s', 'source'], ['f-mod', 'model']].forEach(([i, k]) => { const v = document.getElementById(i).value; if (v) q.set(k, v); });
+  const r = await FM.api('/api/history?' + q);
+  document.getElementById('rows').innerHTML = r.rows.length ? r.rows.map((x) => `<tr><td>${FM.esc(x.created_at)}</td><td>${FM.esc(x.machine_id)}</td><td>${FM.esc(SRC[x.source] || x.source)}</td><td class="num">${FM.fmt(x.air_temp_k, 1)}</td><td class="num">${FM.fmt(x.process_temp_k, 1)}</td><td class="num">${FM.fmt(x.rpm, 0)}</td><td class="num">${FM.fmt(x.torque_nm, 1)}</td><td class="num">${FM.fmt(x.tool_wear_min, 0)}</td><td>${FM.esc(x.model_name)}</td><td class="num">${FM.pct(x.failure_prob)}</td><td class="num">${FM.pct(x.confidence)}</td><td>${FM.esc(x.predicted_modes || '–')}</td><td>${FM.levelPill(x.risk_level)}</td></tr>`).join('') : '<tr><td colspan="13" class="text-muted">No predictions stored yet. Start the simulation.</td></tr>';
+  document.getElementById('info').textContent = `${r.total ? off + 1 : 0}–${Math.min(off + L, r.total)} of ${r.total}`;
+  document.getElementById('prev').disabled = off === 0; document.getElementById('next').disabled = off + L >= r.total;
+}
+['f-m', 'f-r', 'f-s', 'f-mod'].forEach((i) => document.getElementById(i).addEventListener('change', () => { off = 0; FM.guard(load)(); }));
+document.getElementById('prev').addEventListener('click', () => { off = Math.max(0, off - L); FM.guard(load)(); });
+document.getElementById('next').addEventListener('click', () => { off += L; FM.guard(load)(); });
+document.getElementById('exp').addEventListener('click', FM.guard(async () => { const r = await FM.api('/api/reports/generate', { json: { type: 'csv', scope: 'predictions' } }); location.href = `/api/reports/${r.id}/download`; }));
+FM.guard(load)(); setInterval(() => { if (off === 0 && FM.state && FM.state.sim.running) FM.guard(load)(); }, 4000);
+</script>
+{% endblock %}

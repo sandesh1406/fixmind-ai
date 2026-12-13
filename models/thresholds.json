@@ -1,0 +1,30 @@
+{
+  "stamp": {
+    "mtime_ns": 1797095867208613000,
+    "size": 2141927,
+    "models": [
+      "Random Forest",
+      "Decision Tree",
+      "SVM",
+      "Logistic Regression"
+    ]
+  },
+  "thresholds": {
+    "Random Forest": {
+      "warn": 0.137,
+      "high": 0.298
+    },
+    "Decision Tree": {
+      "warn": 0.3,
+      "high": 0.45
+    },
+    "SVM": {
+      "warn": 0.124,
+      "high": 0.45
+    },
+    "Logistic Regression": {
+      "warn": 0.3,
+      "high": 0.45
+    }
+  }
+}

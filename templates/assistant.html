@@ -1,0 +1,61 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="row g-3">
+  <div class="col-lg-4">
+    <div class="fm-card mb-3"><h3>Context</h3>
+      <label class="form-label small mb-1" for="a-machine">Machine (latest simulated reading + ML prediction are sent as context)</label>
+      <select id="a-machine" class="form-select form-select-sm mb-2"><option value="">General question</option>{% for m in machines %}<option value="{{ m.id }}">{{ m.id }} · {{ m.name }}</option>{% endfor %}</select>
+      <label class="form-label small mb-1" for="a-alert">Alert to explain</label>
+      <select id="a-alert" class="form-select form-select-sm"><option value="">No specific alert</option></select>
+      <div class="small mt-3 {{ 'text-success' if gemini else 'text-danger' }}">{{ 'Gemini is configured.' if gemini else 'GEMINI_API_KEY is not set. Answers will show the retrieved manual evidence only.' }}</div></div>
+    <div class="fm-card"><h3>Quick questions</h3><div class="d-grid gap-2">
+      <button class="btn btn-outline-dark btn-sm text-start" data-q="Why might this machine be at risk and what should I check first?">Why is this machine at risk?</button>
+      <button class="btn btn-outline-dark btn-sm text-start" data-q="Give me a step-by-step troubleshooting checklist for the predicted fault.">Troubleshooting checklist</button>
+      <button class="btn btn-outline-dark btn-sm text-start" data-q="What safety precautions apply before inspecting this machine?">Safety precautions</button></div></div>
+  </div>
+  <div class="col-lg-8"><div class="fm-card"><h3>AI Troubleshooting Assistant</h3>
+    <div class="sub">BM25 retrieves excerpts from your uploaded manuals; Gemini answers using that evidence and the ML prediction.</div>
+    <div class="chat" id="chat"><div class="msg a">Ask a question, or pick an alert and press Ask. Upload manuals on the <a href="/manuals">Manuals</a> page so answers can cite them.</div></div>
+    <form id="f" class="d-flex gap-2 mt-3"><input id="q" class="form-control" maxlength="1000" placeholder="e.g. How do I fix a heat dissipation failure on the hydraulic press?" aria-label="Your question"><button class="btn btn-fm" id="send" type="submit">Ask</button></form></div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const chat = document.getElementById('chat'), qs = new URLSearchParams(location.search);
+function md(t){ return FM.esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>'); }
+function add(cls, html){ const d = document.createElement('div'); d.className = 'msg ' + cls; d.innerHTML = html; chat.appendChild(d); chat.scrollTop = chat.scrollHeight; return d; }
+async function loadAlerts(){
+  const r = await FM.api('/api/alerts?limit=15'), sel = document.getElementById('a-alert'), keep = sel.value || qs.get('alert') || '';
+  sel.innerHTML = '<option value="">No specific alert</option>' + r.alerts.map((a) => `<option value="${a.id}">#${a.id} · ${a.severity} · ${FM.esc(a.machine_name)} · ${FM.esc(a.fault_code)} (${a.status})</option>`).join(''); sel.value = keep;
+}
+async function ask(question){
+  const alert_id = document.getElementById('a-alert').value || null, machine_id = document.getElementById('a-machine').value || null;
+  add('u', FM.esc(question || '(Explain the selected alert)'));
+  const wait = add('a', 'Retrieving manual evidence and asking Gemini…');
+  document.getElementById('send').disabled = true;
+  try {
+    const r = await FM.api('/api/assistant/ask', { json: { question, alert_id, machine_id } });
+    wait.innerHTML = `<div class="mb-1"><span class="pill ${r.answered_by === 'gemini' ? 'normal' : 'warning'}">${r.answered_by === 'gemini' ? 'Answered by Gemini AI' : 'Evidence only (Gemini unavailable)'}</span></div>${md(r.answer)}
+      ${r.evidence.length ? '<hr class="my-2"><b class="small">Evidence used (BM25 retrieval)</b>' + r.evidence.map((e, i) => `<div class="evi">[${i + 1}] <b>${FM.esc(e.source)}</b>, page ${e.page} · score ${e.score}<br>${FM.esc(e.text.slice(0, 260))}…</div>`).join('') : '<div class="small text-muted mt-2">No matching manual excerpts. Upload manuals to get evidence-based answers.</div>'}`;
+  } catch (e) { wait.className = 'msg a'; wait.innerHTML = `<span class="text-danger">${FM.esc(e.message)}</span>`; }
+  document.getElementById('send').disabled = false; chat.scrollTop = chat.scrollHeight;
+}
+document.getElementById('f').addEventListener('submit', (e) => { e.preventDefault(); const i = document.getElementById('q'); const v = i.value.trim(); if (!v && !document.getElementById('a-alert').value) { FM.toast('Type a question first', 'error'); return; } i.value = ''; ask(v); });
+document.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => ask(b.dataset.q)));
+async function loadHistory(){
+  try {
+    const r = await FM.api('/api/assistant/history');
+    if (r.history && r.history.length) {
+      r.history.slice().reverse().forEach((h) => {
+        const tag = h.machine_id ? `[${FM.esc(h.machine_id)}] ` : '';
+        add('u', tag + FM.esc(h.question));
+        add('a', `<div class="mb-1"><span class="pill ${h.answered_by === 'gemini' ? 'normal' : 'warning'}">${h.answered_by === 'gemini' ? 'Answered by Gemini AI' : 'Evidence only (Gemini unavailable)'}</span> <span class="small text-muted">${FM.esc(h.created_at)}</span></div>${md(h.answer)}`);
+      });
+    }
+  } catch (e) { /* ignore if DB unavailable */ }
+}
+if (qs.get('machine')) document.getElementById('a-machine').value = qs.get('machine');
+loadHistory();
+loadAlerts().then(() => { if (qs.get('alert')) ask(''); }).catch((e) => FM.toast(e.message, 'error'));
+</script>
+{% endblock %}

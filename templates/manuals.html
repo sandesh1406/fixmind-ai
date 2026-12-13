@@ -1,0 +1,60 @@
+{% extends 'base.html' %}
+{% block content %}
+{% set is_admin = current_user and current_user.role == 'admin' %}
+<div class="row g-3">
+  <div class="col-lg-6">
+    {% if is_admin %}
+    <div class="fm-card mb-3"><h3>Upload technical manuals</h3><div class="sub">PDF (text-based), TXT or MD. Text is extracted with PyMuPDF, split into chunks and indexed with BM25.</div>
+      <label class="dz d-block" id="dz1" for="pdf-in"><div><b>Drop a manual here or click to choose</b></div><div class="small text-muted">Scanned image-only PDFs are not supported (no OCR)</div><input id="pdf-in" type="file" accept=".pdf,.txt,.md" hidden></label>
+      <div id="pdf-msg" class="small mt-2"></div></div>
+    {% endif %}
+    <div class="fm-card"><h3>Search the manuals (BM25)</h3><form id="sf" class="d-flex gap-2"><input id="sq" class="form-control form-control-sm" placeholder="e.g. coolant flow low" aria-label="Search manuals"><button class="btn btn-fm btn-sm">Search</button></form><div id="sres" class="mt-2"></div></div></div>
+  <div class="col-lg-6"><div class="fm-card mb-3"><h3>Uploaded manuals</h3><div class="table-wrap"><table class="table table-sm tbl"><thead><tr><th>File</th><th>Pages</th><th>Chunks</th><th>Uploaded</th><th></th></tr></thead><tbody id="mlist"><tr><td colspan="5" class="text-muted">Loading…</td></tr></tbody></table></div></div>
+    {% if current_user and current_user.role in ('admin', 'operator') %}
+    <div class="fm-card"><h3>Upload sensor readings (CSV)</h3><div class="sub">Rows for the five machines are run through the live ML model and stored in MySQL. They do not create live alerts.</div>
+      <label class="dz d-block" for="csv-in"><div><b>Choose a CSV file</b></div><div class="small text-muted">Columns: machine_id, air_temp_k, process_temp_k, rpm, torque_nm, tool_wear_min (AI4I column names also work)</div><input id="csv-in" type="file" accept=".csv" hidden></label>
+      <button class="btn btn-outline-dark btn-sm mt-2" id="tpl" type="button">Download CSV template</button><div id="csv-msg" class="small mt-2"></div></div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const IS_ADMIN = {{ 'true' if current_user and current_user.role == 'admin' else 'false' }};
+async function list(){ const r = await FM.api('/api/manuals'); document.getElementById('mlist').innerHTML = r.manuals.length ? r.manuals.map((m) => `<tr><td>${FM.esc(m.original_name)}</td><td>${m.pages}</td><td>${m.chunk_count}</td><td>${FM.esc(m.uploaded_at)}</td><td>${IS_ADMIN ? `<button class="btn btn-sm btn-outline-danger" data-del="${m.id}">Delete</button>` : ''}</td></tr>`).join('') : '<tr><td colspan="5" class="text-muted">No manuals uploaded yet.</td></tr>'; }
+async function upload(file, url, msg){
+  const fd = new FormData(); fd.append('file', file); msg.innerHTML = 'Uploading…';
+  try { const r = await FM.api(url, { method: 'POST', body: fd }); return r; } catch (e) { msg.innerHTML = `<span class="text-danger">${FM.esc(e.message)}</span>`; return null; }
+}
+const pm = document.getElementById('pdf-msg');
+async function doPdf(f){
+  if (!f) return;
+  try {
+    const r = await upload(f, '/api/manuals/upload', pm);
+    if (r) { pm.innerHTML = `<span class="text-success">Indexed ${r.pages} page(s) into ${r.chunks} searchable chunks.</span>`; list(); }
+  } finally {
+    const inp = document.getElementById('pdf-in'); if (inp) inp.value = '';
+  }
+}
+const pdfIn = document.getElementById('pdf-in');
+if (pdfIn) pdfIn.addEventListener('change', (e) => doPdf(e.target.files[0]));
+const dz = document.getElementById('dz1');
+if (dz) {
+  ['dragover', 'dragenter'].forEach((n) => dz.addEventListener(n, (e) => { e.preventDefault(); dz.classList.add('drag'); }));
+  ['dragleave', 'drop'].forEach((n) => dz.addEventListener(n, (e) => { e.preventDefault(); dz.classList.remove('drag'); }));
+  dz.addEventListener('drop', (e) => doPdf(e.dataTransfer.files[0]));
+}
+const csvIn = document.getElementById('csv-in');
+if (csvIn) csvIn.addEventListener('change', async (e) => {
+  const m = document.getElementById('csv-msg'), r = await upload(e.target.files[0], '/api/csv/upload', m); if (!r) return;
+  m.innerHTML = `<div class="text-success">Predicted ${r.rows_predicted} of ${r.rows_total} rows with ${FM.esc(r.model)}. Normal ${r.risk_counts.normal}, warning ${r.risk_counts.warning}, high ${r.risk_counts.high}, critical ${r.risk_counts.critical}.</div>${r.rows_rejected ? `<div class="text-danger mt-1">${r.rows_rejected} row(s) rejected:<ul class="mb-0">${r.errors.map((x) => `<li>${FM.esc(x)}</li>`).join('')}</ul></div>` : ''}<div class="text-muted">${FM.esc(r.note)}</div>`;
+  e.target.value = '';
+});
+const tplBtn = document.getElementById('tpl');
+if (tplBtn) tplBtn.addEventListener('click', () => { const b = new Blob(['machine_id,air_temp_k,process_temp_k,rpm,torque_nm,tool_wear_min\nMCH-001,300.1,310.2,1520,41.2,35\nMCH-003,302.0,310.0,1300,50.0,30\n'], { type: 'text/csv' }); const u = URL.createObjectURL(b); const a = document.createElement('a'); a.href = u; a.download = 'fixmind_template.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1000); });
+document.addEventListener('click', FM.guard(async (e) => { const b = e.target.closest('[data-del]'); if (!b || !confirm('Delete this manual and its index entries?')) return; await FM.api('/api/manuals/' + b.dataset.del, { method: 'DELETE' }); list(); }));
+document.getElementById('sf').addEventListener('submit', FM.guard(async (e) => { e.preventDefault(); const r = await FM.api('/api/manuals/search', { json: { query: document.getElementById('sq').value } });
+  document.getElementById('sres').innerHTML = r.results.length ? r.results.map((x) => `<div class="evi"><b>${FM.esc(x.source)}</b>, page ${x.page} · BM25 ${x.score}<br>${FM.esc(x.text.slice(0, 300))}…</div>`).join('') : '<div class="text-muted small">No matching text found.</div>'; }));
+list().catch((e) => FM.toast(e.message, 'error'));
+</script>
+{% endblock %}

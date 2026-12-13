@@ -1,0 +1,91 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="annun mb-3" id="annun" aria-label="Active alerts">
+  <div class="annun-head"><h2>Active alerts</h2><span class="small" id="annun-sum">Waiting for data…</span>
+    <a class="btn btn-sm btn-outline-light ms-auto" href="/alerts">Alert history</a></div>
+  <div id="annun-body"><div class="annun-empty">Start the simulation to monitor the five machines.</div></div>
+</section>
+
+<div class="row g-3 mb-3" id="kpis">
+  <div class="col-6 col-lg"><div class="fm-card kpi"><div class="v" id="k-normal">–</div><div class="l">Machines normal</div></div></div>
+  <div class="col-6 col-lg"><div class="fm-card kpi"><div class="v" id="k-warn" style="color:#9a6f00">–</div><div class="l">Warnings (abnormal / rising risk)</div></div></div>
+  <div class="col-6 col-lg"><div class="fm-card kpi"><div class="v" id="k-high" style="color:var(--high)">–</div><div class="l">High-risk conditions</div></div></div>
+  <div class="col-6 col-lg"><div class="fm-card kpi"><div class="v" id="k-crit" style="color:var(--stop)">–</div><div class="l">Failures predicted by ML</div></div></div>
+  <div class="col-12 col-lg"><div class="fm-card kpi"><div class="v" id="k-model" style="font-size:1.5rem">–</div><div class="l">Active ML model</div></div></div>
+</div>
+
+<div class="row g-3 mb-3" id="mgrid">
+  {% for m in machines %}<div class="col-12 col-md-6 col-xxl-4"><div class="fm-card mcard l-idle" id="mc-{{ m.id }}"><div class="text-muted small">Loading {{ m.name }}…</div></div></div>{% endfor %}
+  <div class="col-12 col-md-6 col-xxl-4"><div class="fm-card h-100"><h3>Voice alerts</h3><div class="sub">Gemini-written messages, spoken with your browser's voice</div>{% with uid='dash' %}{% include '_voice.html' %}{% endwith %}</div></div>
+</div>
+
+<div class="row g-3">
+  <div class="col-lg-8"><div class="fm-card"><h3>ML failure probability, all five machines</h3><div class="sub">Each line is one machine, predicted independently by the active model from simulated readings</div><div class="chart-box"><canvas id="riskChart"></canvas></div></div></div>
+  <div class="col-lg-4"><div class="fm-card h-100"><h3>How to read the alerts</h3>
+    <p class="mb-2"><span class="pill warning">WARNING</span> A sensor looks abnormal or failure probability is rising. <b>Not</b> a predicted failure.</p>
+    <p class="mb-2"><span class="pill high">HIGH RISK</span> Model failure probability is above the high-risk threshold but below the model's failure decision.</p>
+    <p class="mb-2"><span class="pill critical">CRITICAL</span> The trained ML model predicts a machine failure.</p>
+    <hr><p class="small text-muted mb-0">All readings come from the simulator. Predictions come from models trained on the public AI4I 2020 dataset. Nothing here is connected to real factory machines.</p></div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const NAMES = {{ machines|map(attribute='id')|list|tojson }};
+let riskChart = null;
+function readout(v, l){ return `<div class="ro"><div class="v">${v}</div><div class="l">${l}</div></div>`; }
+function renderMachine(m, thr){
+  const el = document.getElementById('mc-' + m.id); if(!el) return;
+  const lvl = m.reading ? m.level : 'idle';
+  el.className = 'fm-card mcard l-' + lvl;
+  const r = m.reading, p = m.prediction;
+  const body = r ? `
+    <div class="readouts">${readout(FM.fmt(r.air_temp_k,1),'Air K')}${readout(FM.fmt(r.process_temp_k,1),'Process K')}${readout(FM.fmt(r.rpm,0),'rpm')}${readout(FM.fmt(r.torque_nm,1),'Torque Nm')}${readout(FM.fmt(r.tool_wear_min,0),'Wear min')}</div>
+    <div class="d-flex justify-content-between small"><span>ML failure probability</span><b class="num">${FM.pct(p.failure_prob)}</b></div>
+    <div class="riskbar my-1"><b class="${m.level}" style="width:${Math.max(2, p.failure_prob*100)}%"></b></div>
+    <div class="small text-muted">${p.failure_predicted ? 'Predicted: <b>' + (p.predicted_modes.join(', ') || p.top_mode + ' (most likely)') + '</b> · ' : ''}Confidence ${FM.pct(p.confidence)}</div>`
+    : `<div class="text-muted small my-3">No readings yet. Press <b>Start Simulation</b>.</div>`;
+  el.innerHTML = `${FM.tower(r ? m.level : 'off')}
+    <div class="flex-grow-1" style="min-width:0">
+      <div class="d-flex justify-content-between align-items-start gap-2"><div><div class="mid">${m.id} · type ${m.product_type} · simulated</div><h3>${FM.esc(m.name)}</h3></div>${r ? FM.levelPill(m.level) : '<span class="pill muted">Idle</span>'}</div>
+      ${m.scenario ? `<div class="small mt-1" style="color:#7a5600">Simulation scenario in progress: ${FM.esc(m.scenario)}</div>` : ''}
+      ${body}
+      <div class="mt-2 d-flex gap-2"><a class="btn btn-sm btn-outline-dark" href="/monitoring?machine=${m.id}">Machine details</a>${m.alert_severity ? `<span class="pill ${m.alert_severity} align-self-center">Open alert</span>` : ''}</div>
+    </div>`;
+}
+FM.onState((s) => {
+  const ms = s.sim.machines;
+  ms.forEach((m) => renderMachine(m, s.thresholds));
+  const started = ms.some((m) => m.reading);
+  document.getElementById('k-normal').textContent = started ? ms.filter((m) => m.level === 'normal').length : '–';
+  document.getElementById('k-warn').textContent = started ? ms.filter((m) => m.level === 'warning').length : '–';
+  document.getElementById('k-high').textContent = started ? ms.filter((m) => m.level === 'high').length : '–';
+  document.getElementById('k-crit').textContent = started ? ms.filter((m) => m.level === 'critical').length : '–';
+  document.getElementById('k-model').textContent = s.sim.model;
+  const a = s.active_alerts, box = document.getElementById('annun'), body = document.getElementById('annun-body');
+  box.classList.toggle('has-critical', s.counts.critical > 0);
+  box.classList.toggle('has-high', !s.counts.critical && s.counts.high > 0);
+  box.classList.toggle('has-warn', !s.counts.critical && !s.counts.high && s.counts.warning > 0);
+  document.getElementById('annun-sum').textContent = a.length ? `${s.counts.critical} critical · ${s.counts.high} high risk · ${s.counts.warning} warning` : (started ? 'No open alerts' : 'Simulation not started');
+  FM.renderAlerts(body, a, `<div class="annun-empty">${started ? 'All five simulated machines are operating normally. Alerts appear here automatically.' : 'Start the simulation to monitor the five machines.'}</div>`);
+  // risk chart
+  const hist = ms.map((m) => m.history), len = Math.max(...hist.map((h) => h.length));
+  const labels = (hist.find((h) => h.length === len) || []).map((p) => p.ts);
+  if (!riskChart) {
+    const th = s.thresholds || { warn: 0.14, high: 0.3 };
+    const ds = ms.map((m, i) => ({ label: m.name, data: [], borderColor: FM.COLORS[i], backgroundColor: FM.COLORS[i], borderWidth: 2, pointRadius: 0, tension: .25 }));
+    ds.push({ label: 'Warning threshold', data: [], borderColor: '#e3a008', borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0 });
+    ds.push({ label: 'High-risk threshold', data: [], borderColor: '#e4670f', borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0 });
+    ds.push({ label: 'Failure predicted (0.5)', data: [], borderColor: '#c9302c', borderDash: [2, 3], borderWidth: 1.5, pointRadius: 0 });
+    riskChart = FM.chart(document.getElementById('riskChart'), { type: 'line', data: { labels: [], datasets: ds },
+      options: { scales: { y: { min: 0, max: 1, title: { display: true, text: 'Failure probability' } } }, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } } } } });
+  }
+  if (riskChart) {
+    const th = s.thresholds || { warn: 0.14, high: 0.3 };
+    riskChart.data.labels = labels;
+    ms.forEach((m, i) => (riskChart.data.datasets[i].data = m.history.map((p) => p.pf)));
+    [th.warn, th.high, 0.5].forEach((v, j) => (riskChart.data.datasets[ms.length + j].data = labels.map(() => v)));
+    riskChart.update('none');
+  }
+});
+</script>
+{% endblock %}

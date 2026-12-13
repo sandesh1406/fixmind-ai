@@ -1,0 +1,37 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="banner info">Left: patterns in the AI4I 2020 training dataset (real benchmark data, public). Right and below: what the models predicted for the <b>simulated</b> machines in this installation.</div>
+<div class="row g-3 mb-3">
+  <div class="col-lg-4"><div class="fm-card h-100"><h3>Failure types in the dataset</h3><div class="sub" id="ds-sub"></div><div class="chart-box"><canvas id="a1"></canvas></div></div></div>
+  <div class="col-lg-4"><div class="fm-card h-100"><h3>Sensor values: failed vs normal</h3><div class="sub">Mean of failed rows relative to normal rows (%)</div><div class="chart-box"><canvas id="a2"></canvas></div></div></div>
+  <div class="col-lg-4"><div class="fm-card h-100"><h3>Feature importance (live model)</h3><div class="chart-box"><canvas id="a3"></canvas></div></div></div>
+</div>
+<div class="row g-3 mb-3">
+  <div class="col-lg-6"><div class="fm-card h-100"><h3>Risk levels per machine (simulated)</h3><div class="chart-box"><canvas id="a4"></canvas></div></div></div>
+  <div class="col-lg-6"><div class="fm-card h-100"><h3>Predicted failure types per machine (simulated)</h3><div class="sub">Count of predictions where the type probability was at least 50%</div><div class="chart-box"><canvas id="a5"></canvas></div></div></div>
+</div>
+<div class="row g-3">
+  <div class="col-lg-6"><div class="fm-card h-100"><h3>Alerts by fault type</h3><div class="chart-box sm"><canvas id="a6"></canvas></div></div></div>
+  <div class="col-lg-6"><div class="fm-card h-100"><h3>Failure rate by product type (dataset)</h3><div class="chart-box sm"><canvas id="a7"></canvas></div></div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+FM.guard(async () => {
+  const A = await FM.api('/api/analysis'), d = A.dataset, modes = ['TWF', 'HDF', 'PWF', 'OSF', 'RNF'], names = A.per_machine.map((m) => m.id);
+  document.getElementById('ds-sub').textContent = `${d.rows} rows, ${d.failures} failures (${(d.failure_rate * 100).toFixed(1)}%)`;
+  FM.chart(document.getElementById('a1'), { type: 'bar', data: { labels: modes, datasets: [{ data: modes.map((k) => d.mode_counts[k]), backgroundColor: '#1f6f8b' }] }, options: { plugins: { legend: { display: false } } } });
+  const sk = Object.keys(d.mean_failure), lab = { air_temp_k: 'Air temp', process_temp_k: 'Process temp', rpm: 'Speed', torque_nm: 'Torque', tool_wear_min: 'Tool wear' };
+  FM.chart(document.getElementById('a2'), { type: 'bar', data: { labels: sk.map((k) => lab[k]), datasets: [{ data: sk.map((k) => ((d.mean_failure[k] / d.mean_normal[k]) - 1) * 100), backgroundColor: '#6a4c93' }] }, options: { plugins: { legend: { display: false } }, scales: { y: { title: { display: true, text: '% vs normal' } } } } });
+  const fi = A.feature_importance, fl = Object.keys(fi).sort((a, b) => fi[b] - fi[a]);
+  FM.chart(document.getElementById('a3'), { type: 'bar', data: { labels: fl, datasets: [{ data: fl.map((k) => fi[k] * 100), backgroundColor: '#00897b' }] }, options: { indexAxis: 'y', plugins: { legend: { display: false } } } });
+  const st = (arr) => ({ labels: names.map((n, i) => n + ' ' + A.per_machine[i].name), datasets: arr });
+  FM.chart(document.getElementById('a4'), { type: 'bar', data: st([['warning', '#e3a008'], ['high', '#e4670f'], ['critical', '#c9302c']].map(([k, c]) => ({ label: k, backgroundColor: c, data: A.per_machine.map((m) => m[k]) }))), options: { scales: { x: { stacked: true, ticks: { callback(v) { return this.getLabelForValue(v).split(' ')[0]; } } }, y: { stacked: true } }, plugins: { legend: { position: 'bottom' } } } });
+  const mc = ['#1f6f8b', '#6a4c93', '#00897b', '#8d6e63', '#546e7a'];
+  FM.chart(document.getElementById('a5'), { type: 'bar', data: st(modes.map((k, i) => ({ label: k, backgroundColor: mc[i], data: A.per_machine.map((m) => m[k.toLowerCase()]) }))), options: { scales: { x: { stacked: true, ticks: { callback(v) { return this.getLabelForValue(v).split(' ')[0]; } } }, y: { stacked: true } }, plugins: { legend: { position: 'bottom' } } } });
+  const codes = [...new Set(A.alerts_by_code.map((x) => x.fault_code))];
+  FM.chart(document.getElementById('a6'), { type: 'bar', data: { labels: codes.length ? codes : ['none yet'], datasets: [['warning', '#e3a008'], ['high', '#e4670f'], ['critical', '#c9302c']].map(([s, c]) => ({ label: s, backgroundColor: c, data: codes.map((k) => (A.alerts_by_code.find((x) => x.fault_code === k && x.severity === s) || { n: 0 }).n) })) }, options: { scales: { x: { stacked: true }, y: { stacked: true } }, plugins: { legend: { position: 'bottom' } } } });
+  FM.chart(document.getElementById('a7'), { type: 'bar', data: { labels: ['L', 'M', 'H'], datasets: [{ data: ['L', 'M', 'H'].map((t) => d.by_type[t].failure_rate * 100), backgroundColor: '#546e7a' }] }, options: { plugins: { legend: { display: false } }, scales: { y: { title: { display: true, text: 'Failure rate %' } } } } });
+})();
+</script>
+{% endblock %}

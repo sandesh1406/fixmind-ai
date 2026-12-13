@@ -1,0 +1,16 @@
+<div class="vc">
+  <div class="vc-row"><button class="btn btn-sm btn-fm" data-voice="toggle" type="button">Enable voice alerts</button>
+    <span data-voice="status"></span>
+    <button class="btn btn-sm btn-outline-secondary" data-voice="replay" type="button" disabled>Replay last alert</button>
+    <button class="btn btn-sm btn-outline-secondary" data-voice="test" type="button">Test voice</button></div>
+  <div class="vc-row"><label>Volume</label><input type="range" class="form-range flex-grow-1" min="0" max="1" step="0.05" value="1" data-voice="volume" aria-label="Voice volume" style="min-width:120px;width:auto"></div>
+  <div class="vc-row"><label>Voice</label><select class="form-select form-select-sm flex-grow-1" data-voice="select" aria-label="Select voice" style="min-width:160px;width:auto"><option>Loading voices…</option></select></div>
+  <div class="vc-row"><label>Announce</label>
+    <div class="form-check form-check-inline m-0"><input class="form-check-input" type="checkbox" id="lvw-{{ uid|default('x') }}" data-voice="lvl-warning" checked><label class="form-check-label" for="lvw-{{ uid|default('x') }}" style="min-width:0">Warnings</label></div>
+    <div class="form-check form-check-inline m-0"><input class="form-check-input" type="checkbox" id="lvh-{{ uid|default('x') }}" data-voice="lvl-high" checked><label class="form-check-label" for="lvh-{{ uid|default('x') }}" style="min-width:0">High risk</label></div>
+    <div class="form-check form-check-inline m-0"><input class="form-check-input" type="checkbox" id="lvc-{{ uid|default('x') }}" data-voice="lvl-critical" checked><label class="form-check-label" for="lvc-{{ uid|default('x') }}" style="min-width:0">Critical</label></div></div>
+  <div class="vc-row"><div class="form-check form-switch m-0"><input class="form-check-input" type="checkbox" id="snd-{{ uid|default('x') }}" data-voice="sound"><label class="form-check-label" for="snd-{{ uid|default('x') }}" style="min-width:0">Beep sound for critical alerts</label></div></div>
+  <div class="small text-muted mb-1">Last announcement (text shown here as well as spoken):</div>
+  <div class="small" data-voice="last"></div>
+  <div class="small text-danger mt-2" data-voice="notice" hidden></div>
+</div>

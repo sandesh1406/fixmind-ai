@@ -1,0 +1,11 @@
+.env
+venv/
+.venv/
+__pycache__/
+*.pyc
+uploads/manuals/*
+!uploads/manuals/.gitkeep
+reports/*.pdf
+reports/*.csv
+.git/
+tests/

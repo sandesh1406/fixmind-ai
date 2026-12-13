@@ -1,0 +1,59 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="d-flex flex-wrap gap-2 mb-3" id="tabs" role="tablist" aria-label="Select machine">
+  {% for m in machines %}<button class="btn btn-outline-dark" role="tab" data-m="{{ m.id }}" type="button">{{ m.id }} · {{ m.name }}</button>{% endfor %}
+</div>
+<div class="row g-3 mb-3">
+  <div class="col-lg-8"><div class="fm-card" id="mhead"><div class="text-muted">Select a machine.</div></div></div>
+  <div class="col-lg-4"><div class="fm-card h-100"><h3>Simulation fault scenarios</h3>
+    <div class="sub">Controls for the <b>simulator</b> (not ML inputs). The ML model sees only the resulting sensor values.</div>
+    <div class="d-grid gap-2">
+      {% for k, label in scenarios.items() %}<button class="btn btn-outline-dark btn-sm sc-btn" data-sc="{{ k }}" type="button">Inject: {{ label }}</button>{% endfor %}
+      <button class="btn btn-outline-secondary btn-sm sc-btn" data-sc="none" type="button">Clear scenario</button></div>
+    <div class="small text-muted mt-2">Scenarios ramp up over a few ticks, hold, then recover. Tool-related scenarios end with a simulated tool change.</div></div></div>
+</div>
+<div class="row g-3 mb-3">
+  <div class="col-lg-4"><div class="fm-card h-100"><h3>ML prediction</h3><div id="mpred" class="text-muted">No data yet.</div></div></div>
+  <div class="col-lg-4"><div class="fm-card h-100"><h3>Machine events</h3><ul id="mevents" class="small ps-3 mb-0"><li class="text-muted">No events yet.</li></ul></div></div>
+  <div class="col-lg-4"><div class="fm-card h-100"><h3>Open alert for this machine</h3><div id="malert" class="text-muted small">None.</div></div></div>
+</div>
+<div class="row g-3" id="charts">
+  {% for key, title in [('pf','ML failure probability'),('air','Air temperature [K]'),('proc','Process temperature [K]'),('rpm','Rotational speed [rpm]'),('torque','Torque [Nm]'),('wear','Tool wear [min]')] %}
+  <div class="col-md-6 col-xl-4"><div class="fm-card"><h3>{{ title }}</h3><div class="chart-box sm"><canvas id="ch-{{ key }}"></canvas></div></div></div>{% endfor %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let sel = new URLSearchParams(location.search).get('machine') || '{{ machines[0].id }}';
+const charts = {};
+const CFG = { pf: ['#c9302c', 0, 1], air: ['#1f6f8b'], proc: ['#6a4c93'], rpm: ['#00897b'], torque: ['#8d6e63'], wear: ['#546e7a'] };
+function mk(key){ charts[key] = FM.chart(document.getElementById('ch-' + key), { type: 'line', data: { labels: [], datasets: [{ data: [], borderColor: CFG[key][0], borderWidth: 2, pointRadius: 0, tension: .25, fill: false }] },
+  options: { plugins: { legend: { display: false } }, scales: { x: { ticks: { maxTicksLimit: 5 } }, y: Object.assign({}, key === 'pf' ? { min: 0, max: 1 } : { grace: '5%' }) } } }); }
+Object.keys(CFG).forEach(mk);
+document.getElementById('tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-m]'); if (!b) return; sel = b.dataset.m; history.replaceState(null, '', '?machine=' + sel); if (FM.state) draw(FM.state); });
+document.querySelectorAll('[data-sc]').forEach((b) => b.addEventListener('click', FM.guard(async () => {
+  await FM.api('/api/sim/scenario', { json: { machine_id: sel, scenario: b.dataset.sc } });
+  FM.toast(b.dataset.sc === 'none' ? 'Scenario cleared' : 'Simulated scenario injected. Start the simulation if it is stopped.'); })));
+const MODE = { TWF: 'Tool wear', HDF: 'Heat dissipation', PWF: 'Power', OSF: 'Overstrain', RNF: 'Random' };
+function draw(s){
+  document.querySelectorAll('#tabs [data-m]').forEach((b) => { b.classList.toggle('btn-dark', b.dataset.m === sel); b.classList.toggle('btn-outline-dark', b.dataset.m !== sel); b.setAttribute('aria-selected', b.dataset.m === sel); });
+  const m = s.sim.machines.find((x) => x.id === sel); if (!m) return;
+  const r = m.reading, p = m.prediction;
+  const big = (v, l) => `<div class="col"><div class="ro" style="padding:8px 10px"><div class="v" style="font-size:1.9rem">${v}</div><div class="l" style="font-size:.78rem">${l}</div></div></div>`;
+  document.getElementById('mhead').innerHTML = `<div class="d-flex gap-3">${FM.tower(r ? m.level : 'off')}<div class="flex-grow-1">
+    <div class="d-flex flex-wrap justify-content-between"><div><div class="text-muted small">${m.id} · product type ${m.product_type} · <b>simulated sensor readings</b></div><h2 class="mb-1">${FM.esc(m.name)}</h2></div><div>${r ? FM.levelPill(m.level) : '<span class="pill muted">Idle</span>'}</div></div>
+    ${m.scenario ? `<div class="small mb-2" style="color:#7a5600">Simulation scenario in progress: ${FM.esc(m.scenario)}</div>` : ''}
+    <div class="row g-2 row-cols-2 row-cols-md-5">${r ? big(FM.fmt(r.air_temp_k,1) + ' K','Air temperature') + big(FM.fmt(r.process_temp_k,1) + ' K','Process temperature') + big(FM.fmt(r.rpm,0) + ' rpm','Rotational speed') + big(FM.fmt(r.torque_nm,1) + ' Nm','Torque') + big(FM.fmt(r.tool_wear_min,0) + ' min','Tool wear') : '<div class="col-12 text-muted">Press Start Simulation to generate readings.</div>'}</div></div></div>`;
+  document.getElementById('mpred').innerHTML = p ? `<div class="d-flex justify-content-between"><span>Failure probability (${FM.esc(p.model)})</span><b class="num fs-5">${FM.pct(p.failure_prob)}</b></div>
+    <div class="riskbar my-1"><b class="${m.level}" style="width:${Math.max(2, p.failure_prob*100)}%"></b></div>
+    <div class="small mb-2">Decision: <b>${p.failure_predicted ? 'Failure predicted' : 'No failure predicted'}</b> · confidence ${FM.pct(p.confidence)}</div>
+    ${['TWF', 'HDF', 'PWF', 'OSF', 'RNF'].map((k) => [k, p.mode_probs[k]]).map(([k, v]) => `<div class="modebar"><b>${k}</b><div class="riskbar"><b class="${v >= .5 ? 'critical' : v >= .2 ? 'warning' : ''}" style="width:${Math.max(1, v*100)}%"></b></div><span class="num">${FM.pct(v)}</span></div>`).join('')}` : 'No data yet.';
+  document.getElementById('mevents').innerHTML = m.events.length ? m.events.map((e) => `<li>${FM.esc(e)}</li>`).join('') : '<li class="text-muted">No events yet.</li>';
+  const al = s.active_alerts.filter((a) => a.machine_id === sel);
+  FM.renderAlerts(document.getElementById('malert'), al, 'None. This machine has no open alert.', { noVoice: true });
+  const h = m.history, labels = h.map((x) => x.ts);
+  Object.keys(charts).forEach((k) => { const c = charts[k]; if (!c) return; c.data.labels = labels; c.data.datasets[0].data = h.map((x) => x[k]); c.update('none'); });
+}
+FM.onState(draw);
+</script>
+{% endblock %}

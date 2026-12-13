@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ 'Initial Setup' if needs_setup else 'Sign in' }} · FixMind AI</title>
+<link href="{{ url_for('static', filename='vendor/bootstrap.min.css') }}" rel="stylesheet">
+<link href="{{ url_for('static', filename='css/app.css') }}" rel="stylesheet">
+</head>
+<body class="d-flex align-items-center justify-content-center min-vh-100 p-3">
+<div class="fm-card" style="max-width:440px;width:100%">
+  <div class="mb-3">
+    <h1 class="h3 mb-0">FIXMIND AI</h1>
+    <div class="small text-muted">AI-Assisted Factory Machine Troubleshooting</div>
+  </div>
+  {% if startup %}
+  <div class="banner err"><b>System notice:</b> {{ startup|join(' · ') }}</div>
+  {% endif %}
+  {% if error %}
+  <div class="banner err">{{ error }}</div>
+  {% endif %}
+
+  {% if needs_setup %}
+  <div class="banner info">No users exist yet. Create the initial <b>Administrator</b> account to unlock FixMind AI.</div>
+  <form method="post" action="/setup" class="vstack gap-2">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div><label class="form-label small mb-1" for="su-user">Admin username</label><input id="su-user" name="username" class="form-control" required minlength="3" autocomplete="username"></div>
+    <div><label class="form-label small mb-1" for="su-name">Full name</label><input id="su-name" name="full_name" class="form-control" required minlength="2"></div>
+    <div><label class="form-label small mb-1" for="su-email">Email (optional)</label><input id="su-email" name="email" type="email" class="form-control"></div>
+    <div><label class="form-label small mb-1" for="su-pass">Password (min 8 chars)</label><input id="su-pass" name="password" type="password" class="form-control" required minlength="8" autocomplete="new-password"></div>
+    <button class="btn btn-fm mt-2" type="submit">Create Administrator Account</button>
+  </form>
+  {% else %}
+  <form method="post" action="/login" class="vstack gap-2">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ next_url }}">
+    <div><label class="form-label small mb-1" for="li-user">Username</label><input id="li-user" name="username" class="form-control" required autocomplete="username" autofocus></div>
+    <div><label class="form-label small mb-1" for="li-pass">Password</label><input id="li-pass" name="password" type="password" class="form-control" required autocomplete="current-password"></div>
+    <button class="btn btn-fm mt-2" type="submit">Sign in</button>
+  </form>
+  <div class="small text-muted mt-3">Roles: <b>Admin</b> · <b>Operator</b> · <b>Technician</b>. Contact your administrator for account access.</div>
+  {% endif %}
+</div>
+</body>
+</html>

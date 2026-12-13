@@ -1,0 +1,119 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="row g-3">
+  <div class="col-lg-5">
+    <div class="fm-card mb-3">
+      <h3>Create User Account</h3>
+      <form id="u-form" class="vstack gap-2">
+        <div class="row g-2">
+          <div class="col-6"><label class="form-label small mb-1">Username</label><input id="u-name" class="form-control form-control-sm" required minlength="3"></div>
+          <div class="col-6"><label class="form-label small mb-1">Role</label>
+            <select id="u-role" class="form-select form-select-sm"><option value="operator">Operator</option><option value="technician">Technician</option><option value="admin">Admin</option></select></div>
+        </div>
+        <div><label class="form-label small mb-1">Full Name</label><input id="u-full" class="form-control form-control-sm" required minlength="2"></div>
+        <div class="row g-2">
+          <div class="col-6"><label class="form-label small mb-1">Email (optional)</label><input id="u-mail" type="email" class="form-control form-control-sm"></div>
+          <div class="col-6"><label class="form-label small mb-1">Password (min 8 chars)</label><input id="u-pass" type="password" class="form-control form-control-sm" required minlength="8"></div>
+        </div>
+        <div id="u-mwrap">
+          <label class="form-label small mb-1">Permitted Machines (Operator only; empty = all)</label>
+          <div class="d-flex flex-wrap gap-2">
+            {% for m in all_machines %}<label class="small"><input type="checkbox" class="form-check-input u-mach" value="{{ m.id }}"> {{ m.id }}</label>{% endfor %}
+          </div>
+        </div>
+        <button class="btn btn-fm btn-sm" type="submit">Create User</button>
+      </form>
+    </div>
+
+    <div class="fm-card">
+      <h3>Manage Machines</h3>
+      <div class="sub">Update display names, product quality variants (L/M/H), and descriptions.</div>
+      <div id="m-list" class="vstack gap-2">Loading…</div>
+    </div>
+  </div>
+
+  <div class="col-lg-7">
+    <div class="fm-card">
+      <h3>Users &amp; Roles</h3>
+      <div class="table-wrap">
+        <table class="table table-sm tbl align-middle">
+          <thead><tr><th>Username</th><th>Full Name</th><th>Role</th><th>Machines</th><th>Status</th><th></th></tr></thead>
+          <tbody id="u-rows"><tr><td colspan="6" class="text-muted">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const ME_ID = {{ current_user.id }};
+document.getElementById('u-role').addEventListener('change', (e) => {
+  document.getElementById('u-mwrap').hidden = e.target.value !== 'operator';
+});
+
+async function loadUsers(){
+  const r = await FM.api('/api/admin/users');
+  document.getElementById('u-rows').innerHTML = r.users.map((u) => `
+    <tr>
+      <td><b>@${FM.esc(u.username)}</b></td>
+      <td>${FM.esc(u.full_name)}</td>
+      <td><span class="pill muted">${FM.esc(u.role)}</span></td>
+      <td class="small">${u.role === 'operator' ? FM.esc((u.assigned_machines || ['All']).join(', ')) : 'All'}</td>
+      <td><span class="pill ${u.is_active ? 'normal' : 'critical'}">${u.is_active ? 'Active' : 'Disabled'}</span></td>
+      <td>${u.id !== ME_ID ? `<button class="btn btn-sm btn-outline-dark" data-toggle-user="${u.id}" data-active="${u.is_active ? 1 : 0}">${u.is_active ? 'Disable' : 'Enable'}</button>` : '<span class="small text-muted">You</span>'}</td>
+    </tr>`).join('');
+}
+
+async function loadMachines(){
+  const r = await FM.api('/api/admin/machines');
+  document.getElementById('m-list').innerHTML = r.machines.map((m) => `
+    <form class="border rounded p-2 m-upd" data-mid="${FM.esc(m.id)}">
+      <div class="row g-2 align-items-center">
+        <div class="col-3"><b class="small">${FM.esc(m.id)}</b></div>
+        <div class="col-6"><input class="form-control form-control-sm" name="name" value="${FM.esc(m.name)}" required></div>
+        <div class="col-3"><select class="form-select form-select-sm" name="product_type">
+          ${['L', 'M', 'H'].map((t) => `<option ${m.product_type === t ? 'selected' : ''}>${t}</option>`).join('')}
+        </select></div>
+        <div class="col-9"><input class="form-control form-control-sm" name="description" value="${FM.esc(m.description || '')}" placeholder="Description"></div>
+        <div class="col-3"><button class="btn btn-sm btn-outline-dark w-100" type="submit">Save</button></div>
+      </div>
+    </form>`).join('');
+}
+
+document.getElementById('u-form').addEventListener('submit', FM.guard(async (e) => {
+  e.preventDefault();
+  const role = document.getElementById('u-role').value;
+  const assigned = role === 'operator' ? [...document.querySelectorAll('.u-mach:checked')].map((x) => x.value) : null;
+  await FM.api('/api/admin/users', { json: {
+    username: document.getElementById('u-name').value,
+    full_name: document.getElementById('u-full').value,
+    email: document.getElementById('u-mail').value,
+    password: document.getElementById('u-pass').value,
+    role, assigned_machines: assigned
+  }});
+  e.target.reset();
+  FM.toast('User created');
+  loadUsers();
+}));
+
+document.addEventListener('click', FM.guard(async (e) => {
+  const b = e.target.closest('[data-toggle-user]');
+  if (!b) return;
+  await FM.api('/api/admin/users/' + b.dataset.toggleUser, { method: 'PATCH', json: { is_active: b.dataset.active !== '1' } });
+  FM.toast('User status updated');
+  loadUsers();
+}));
+
+document.addEventListener('submit', FM.guard(async (e) => {
+  if (!e.target.classList.contains('m-upd')) return;
+  e.preventDefault();
+  const f = e.target;
+  await FM.api('/api/admin/machines/' + f.dataset.mid, { method: 'PATCH', json: Object.fromEntries(new FormData(f).entries()) });
+  FM.toast('Updated ' + f.dataset.mid);
+}));
+
+FM.guard(loadUsers)();
+FM.guard(loadMachines)();
+</script>
+{% endblock %}
